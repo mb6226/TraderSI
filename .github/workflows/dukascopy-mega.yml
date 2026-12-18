@@ -1,46 +1,37 @@
-name: Dukascopy M1 CSV.GZ to MEGA
+name: Full Dukascopy M1 history to MEGA
+
 on:
   workflow_dispatch:
-    inputs:
-      symbol:
-        description: Market
-        type: choice
-        required: true
-        options: [EURUSD, XAUUSD, BTCUSD, DJ30, WTI]
-        default: EURUSD
-      year:
-        description: UTC year
-        type: number
-        required: true
-        default: 2025
-      month:
-        description: UTC month (one monthly chunk per run)
-        type: choice
-        required: true
-        options: ["1","2","3","4","5","6","7","8","9","10","11","12"]
-        default: "1"
+
 permissions:
   contents: read
+
+# One click launches all five markets for every calendar year from 2003
+# through the current year. Each job processes its 12 monthly CSV.GZ chunks.
 concurrency:
-  group: dukascopy-${{ github.event.inputs.symbol }}-${{ github.event.inputs.year }}-${{ github.event.inputs.month }}
+  group: dukascopy-full-history-${{ github.run_id }}
   cancel-in-progress: false
+
 jobs:
   download-upload:
+    name: ${{ matrix.symbol }} / ${{ matrix.year }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        symbol: [EURUSD, XAUUSD, BTCUSD, DJ30, WTI]
+        year: [2003, 2004, 2005, 2006, 2007, 2008, 2009, 2010, 2011, 2012, 2013, 2014, 2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025, 2026]
+
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Download and validate one monthly chunk
-        env:
-          SYMBOL: ${{ github.event.inputs.symbol }}
-          YEAR: ${{ github.event.inputs.year }}
-          MONTH: ${{ github.event.inputs.month }}
-        run: |
-          python scripts/download_dukascopy.py --symbol "$SYMBOL" --year "$YEAR" --month "$MONTH" --out out
-      - name: Configure rclone MEGA
+
+      - name: Configure MEGA remote
         env:
           MEGA_USER: ${{ secrets.MEGA_USER }}
           MEGA_PASSWORD: ${{ secrets.MEGA_PASSWORD }}
@@ -54,27 +45,53 @@ jobs:
           user = $MEGA_USER
           pass = $(rclone obscure "$MEGA_PASSWORD")
           EOF
-      - name: Upload with retries and verify remote object
+
+      - name: Download and upload all available months with retries
+        env:
+          SYMBOL: ${{ matrix.symbol }}
+          YEAR: ${{ matrix.year }}
+        shell: bash
         run: |
-          FILE="$(find out -maxdepth 1 -name '*.csv.gz' -type f | head -n1)"
-          test -n "$FILE"
-          NAME="$(basename "$FILE")"
-          for attempt in 1 2 3 4 5; do
-            if rclone copyto "$FILE" "mega:TraderSI/M1/$NAME" --retries 3 --low-level-retries 10 --transfers 1 --checkers 1 --contimeout 60s --timeout 10m && \
-               rclone ls "mega:TraderSI/M1" | grep -Fq "$NAME"; then
-              echo "Upload verified: $NAME"
-              exit 0
+          set -euo pipefail
+          mkdir -p out
+          for month in $(seq 1 12); do
+            printf -v mm "%02d" "$month"
+            file="out/${SYMBOL}_M1_${YEAR}-${mm}.csv.gz"
+            echo "Processing ${SYMBOL} ${YEAR}-${mm}"
+
+            # Empty months are normal before an instrument's launch date or
+            # after the latest available candle. Network/decompression errors
+            # still fail the job and can be re-run from GitHub Actions.
+            python scripts/download_dukascopy.py --symbol "$SYMBOL" --year "$YEAR" --month "$month" --out out --allow-empty
+
+            if [[ ! -s "$file" ]]; then
+              echo "No data for ${SYMBOL} ${YEAR}-${mm}; skipping."
+              continue
             fi
-            echo "Upload attempt $attempt failed; retrying..."
-            sleep $((attempt * 15))
+
+            name="$(basename "$file")"
+            uploaded=0
+            for attempt in 1 2 3 4 5; do
+              if rclone copyto "$file" "mega:TraderSI/M1/$name" --retries 3 --low-level-retries 10 --transfers 1 --checkers 1 --contimeout 60s --timeout 10m &&
+                 rclone ls "mega:TraderSI/M1" | grep -Fq "$name"; then
+                echo "Upload verified: $name"
+                uploaded=1
+                break
+              fi
+              echo "Upload attempt $attempt failed for $name; retrying..."
+              sleep $((attempt * 15))
+            done
+            if [[ "$uploaded" -ne 1 ]]; then
+              echo "Upload failed after retries: $name" >&2
+              exit 1
+            fi
           done
-          echo "MEGA upload failed after retries" >&2
-          exit 1
-      - name: Preserve chunk as workflow artifact
+
+      - name: Preserve downloaded chunks as workflow artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: dukascopy-${{ github.event.inputs.symbol }}-${{ github.event.inputs.year }}-${{ github.event.inputs.month }}
+          name: dukascopy-${{ matrix.symbol }}-${{ matrix.year }}
           path: out/*.csv.gz
           if-no-files-found: ignore
           retention-days: 7
