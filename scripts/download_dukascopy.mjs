@@ -16,9 +16,10 @@ const instruments = {
   XAUUSD: "xauusd",
   DJ30: "usa30idxusd",
   WTI: "lightcmdusd",
+  USDINDEX: "dollaridxusd",
 };
-if (!instruments[symbol] || !Number.isInteger(year) || year < 2003 || year > 2026) {
-  console.error("Usage: node scripts/download_dukascopy.mjs --symbol EURUSD|XAUUSD|DJ30|WTI --year YEAR [--out out]");
+if (!instruments[symbol] || !Number.isInteger(year) || year < 2017 || year > 2026) {
+  console.error("Usage: node scripts/download_dukascopy.mjs --symbol EURUSD|XAUUSD|DJ30|WTI|USDINDEX --year YEAR [--out out]");
   process.exit(2);
 }
 
