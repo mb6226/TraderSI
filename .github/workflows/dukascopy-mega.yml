@@ -19,12 +19,10 @@ on:
         required: true
         options: ["1","2","3","4","5","6","7","8","9","10","11","12"]
         default: "1"
-  schedule:
-    - cron: "17 2 2 * *"
 permissions:
   contents: read
 concurrency:
-  group: dukascopy-${{ github.event.inputs.symbol || 'EURUSD' }}-${{ github.event.inputs.year || '2025' }}-${{ github.event.inputs.month || '1' }}
+  group: dukascopy-${{ github.event.inputs.symbol }}-${{ github.event.inputs.year }}-${{ github.event.inputs.month }}
   cancel-in-progress: false
 jobs:
   download-upload:
@@ -37,9 +35,9 @@ jobs:
           python-version: "3.12"
       - name: Download and validate one monthly chunk
         env:
-          SYMBOL: ${{ github.event.inputs.symbol || 'EURUSD' }}
-          YEAR: ${{ github.event.inputs.year || '2025' }}
-          MONTH: ${{ github.event.inputs.month || '1' }}
+          SYMBOL: ${{ github.event.inputs.symbol }}
+          YEAR: ${{ github.event.inputs.year }}
+          MONTH: ${{ github.event.inputs.month }}
         run: |
           python scripts/download_dukascopy.py --symbol "$SYMBOL" --year "$YEAR" --month "$MONTH" --out out
       - name: Configure rclone MEGA
@@ -63,7 +61,7 @@ jobs:
           NAME="$(basename "$FILE")"
           for attempt in 1 2 3 4 5; do
             if rclone copyto "$FILE" "mega:TraderSI/M1/$NAME" --retries 3 --low-level-retries 10 --transfers 1 --checkers 1 --contimeout 60s --timeout 10m && \
-               rclone size "mega:TraderSI/M1" --include "$NAME" | grep -q "1 objects"; then
+               rclone ls "mega:TraderSI/M1" | grep -Fq "$NAME"; then
               echo "Upload verified: $NAME"
               exit 0
             fi
@@ -76,7 +74,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: dukascopy-${{ github.event.inputs.symbol || 'EURUSD' }}-${{ github.event.inputs.year || '2025' }}-${{ github.event.inputs.month || '1' }}
+          name: dukascopy-${{ github.event.inputs.symbol }}-${{ github.event.inputs.year }}-${{ github.event.inputs.month }}
           path: out/*.csv.gz
           if-no-files-found: ignore
           retention-days: 7
