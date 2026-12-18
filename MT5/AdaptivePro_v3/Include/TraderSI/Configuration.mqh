@@ -43,7 +43,7 @@ void TSI_SetDefaults(TSIConfig &cfg)
    cfg.max_spread_points=20;
    cfg.max_positions=1;
    cfg.session_start_utc_hour=7;
-   cfg.session_end_utc_hour=17;
+   cfg.session_end_utc_hour=22;
    cfg.allow_london=true;
    cfg.allow_new_york=true;
    cfg.enable_trend=true;
