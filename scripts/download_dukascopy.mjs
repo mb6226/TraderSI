@@ -45,7 +45,6 @@ const cliArgs = [
   "--cache-path", cacheDir,
   "--retries", "5",
   "--retry-pause", "2000",
-  "--retry-on-empty",
   "--batch-size", "10",
   "--batch-pause", "1000",
 ];
