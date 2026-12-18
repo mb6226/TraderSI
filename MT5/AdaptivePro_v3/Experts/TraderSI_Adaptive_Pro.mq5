@@ -86,14 +86,16 @@ void TryOpenTrade(const TSISignal &s)
 {
    string reason;
    if(!g_risk.CanTrade(g_cfg.symbol,g_cfg.magic,reason)) { Print("Risk block: ",reason); return; }
-   if(!StopsAreValid(s)) { Print("Invalid or too-close SL/TP; skip."); return; }
-   double lots=g_sizer.CalculateLots(g_cfg.symbol,g_cfg.risk_percent,s.entry,s.stop_loss);
-   if(lots<=0) { Print("Position size below broker minimum or invalid tick data."); return; }
    MqlTick tick;
    if(!SymbolInfoTick(g_cfg.symbol,tick)) return;
-   double margin=0.0;
    ENUM_ORDER_TYPE order_type=(s.direction==TSI_DIR_BUY?ORDER_TYPE_BUY:ORDER_TYPE_SELL);
    double market_price=(s.direction==TSI_DIR_BUY?tick.ask:tick.bid);
+   TSISignal executable=s;
+   executable.entry=market_price;
+   if(!StopsAreValid(executable)) { Print("Market moved; SL/TP no longer valid relative to executable price."); return; }
+   double lots=g_sizer.CalculateLots(g_cfg.symbol,g_cfg.risk_percent,market_price,s.stop_loss);
+   if(lots<=0) { Print("Position size below broker minimum or invalid tick data."); return; }
+   double margin=0.0;
    if(!OrderCalcMargin(order_type,g_cfg.symbol,lots,market_price,margin) || margin>AccountInfoDouble(ACCOUNT_MARGIN_FREE))
    { Print("Insufficient free margin."); return; }
    g_trade.SetExpertMagicNumber(g_cfg.magic);
