@@ -1,5 +1,6 @@
 #ifndef TRADERSI_TRADE_LOGGER_MQH
 #define TRADERSI_TRADE_LOGGER_MQH
+#include "Types.mqh"
 class CTSITradeLogger
 {
 private:
@@ -18,7 +19,7 @@ public:
    {
       if(m_file==INVALID_HANDLE) return;
       FileWrite(m_file,TimeToString(s.bar_time,TIME_DATE|TIME_MINUTES),symbol,(int)s.strategy,(int)s.direction,
-                DoubleToString(s.entry,_Digits),DoubleToString(s.stop_loss,_Digits),DoubleToString(s.take_profit,_Digits),
+                DoubleToString(s.entry,(int)SymbolInfoInteger(symbol,SYMBOL_DIGITS)),DoubleToString(s.stop_loss,(int)SymbolInfoInteger(symbol,SYMBOL_DIGITS)),DoubleToString(s.take_profit,(int)SymbolInfoInteger(symbol,SYMBOL_DIGITS)),
                 DoubleToString(s.score,2),s.reason);
       FileFlush(m_file);
    }
