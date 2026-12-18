@@ -18,9 +18,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-node@v4
         with:
-          python-version: "3.12"
+          node-version: "22"
+
+      - name: Install dukascopy-node downloader
+        run: npm install --global dukascopy-node@1.52.0
 
       - uses: actions/setup-node@v4
         with:
@@ -47,7 +50,7 @@ jobs:
       - name: Restore hourly download checkpoints
         uses: actions/cache@v4
         with:
-          path: out/.hour-cache
+          path: out/.dukascopy-cache
           key: dukascopy-hour-cache-${{ runner.os }}-${{ github.run_id }}
           restore-keys: |
             dukascopy-hour-cache-${{ runner.os }}-
@@ -59,7 +62,9 @@ jobs:
           mkdir -p out
           # Ensure the destination exists before checking whether yearly files are present.
           rclone mkdir "mega:TraderSI/M1"
-          symbols=(EURUSD XAUUSD BTCUSD DJ30 WTI)
+          # dukascopy-node currently lists BTCUSD M1 as not published; do not fabricate it.
+          echo "BTCUSD M1 is not published by dukascopy-node; skipping BTCUSD."
+          symbols=(EURUSD XAUUSD DJ30 WTI)
           for symbol in "${symbols[@]}"; do
             for year in $(seq 2003 2026); do
               file="out/${symbol}_M1_${year}.csv.gz"
@@ -72,9 +77,8 @@ jobs:
                 continue
               fi
 
-              # Fetch hourly BI5 files concurrently with Node.js; Python decodes and validates them.
-              node scripts/download_dukascopy.mjs --symbol "$symbol" --year "$year" --out out --concurrency 8
-              python scripts/download_dukascopy.py --symbol "$symbol" --year "$year" --out out --allow-empty
+              # Official dukascopy-node CLI handles M1 aggregation, retries, batching and its own cache.
+              node scripts/download_dukascopy.mjs --symbol "$symbol" --year "$year" --out out
 
               if [[ ! -s "$file" ]]; then
                 echo "No candles available for ${symbol} ${year}; skipping."
@@ -98,7 +102,7 @@ jobs:
               fi
               rm -f "$file"
               # The yearly archive is safely on MEGA; its hourly cache is no longer needed.
-              rm -rf "out/.hour-cache/$symbol/$year"
+              rm -rf "out/.dukascopy-cache/$symbol/$year"
             done
           done
 
