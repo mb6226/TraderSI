@@ -29,7 +29,7 @@ public:
          double tp=PositionGetDouble(POSITION_TP);
          double bid=SymbolInfoDouble(symbol,SYMBOL_BID),ask=SymbolInfoDouble(symbol,SYMBOL_ASK);
          double risk=MathAbs(open-sl);
-         if(risk<=0) continue;
+         if(risk<=0) risk=atr_value; // Preserve management after the stop has reached breakeven.
          double next_sl=sl;
          if(type==POSITION_TYPE_BUY)
          {
@@ -49,6 +49,5 @@ public:
          }
       }
    }
-   CTrade &Trade(void) { return m_trade; }
 };
 #endif
