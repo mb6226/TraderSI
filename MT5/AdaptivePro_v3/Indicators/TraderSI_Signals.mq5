@@ -43,18 +43,17 @@ int OnCalculate(const int rates_total,const int prev_calculated,const datetime &
                 const long &volume[],const int &spread[])
 {
    if(rates_total<10) return 0;
-   int start=(prev_calculated==0?rates_total-2:1);
-   for(int i=start;i>=1;i--)
+   // These shared modules evaluate the latest closed M15 candle only.
+   // Do not backfill historical arrows with today's indicator state.
+   BuyBuffer[1]=EMPTY_VALUE;
+   SellBuffer[1]=EMPTY_VALUE;
+   TSIRegime rg=regime.Detect();
+   RegimeBuffer[1]=(double)rg;
+   TSISignal sig; string status;
+   if(manager.Evaluate(InpSymbol,rg,true,true,true,trend,sweep,range,sig,status))
    {
-      BuyBuffer[i]=EMPTY_VALUE; SellBuffer[i]=EMPTY_VALUE;
-      TSIRegime rg=regime.Detect();
-      RegimeBuffer[i]=(double)rg;
-      TSISignal sig; string status;
-      if(manager.Evaluate(InpSymbol,rg,true,true,true,trend,sweep,range,sig,status))
-      {
-         if(sig.direction==TSI_DIR_BUY) BuyBuffer[i]=low[i]-_Point*8;
-         if(sig.direction==TSI_DIR_SELL) SellBuffer[i]=high[i]+_Point*8;
-      }
+      if(sig.direction==TSI_DIR_BUY) BuyBuffer[1]=low[1]-_Point*8;
+      if(sig.direction==TSI_DIR_SELL) SellBuffer[1]=high[1]+_Point*8;
    }
    return rates_total;
 }
