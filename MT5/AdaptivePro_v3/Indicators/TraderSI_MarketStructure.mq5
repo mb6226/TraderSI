@@ -31,8 +31,9 @@ int OnCalculate(const int rates_total,const int prev_calculated,const datetime &
                 const long &volume[],const int &spread[])
 {
    if(rates_total<InpLeftBars+InpRightBars+5) return 0;
-   if(time[0]==last_closed) return rates_total;
-   last_closed=time[0];
+   datetime current_bar=iTime(_Symbol,_Period,0);
+   if(current_bar<=0 || current_bar==last_closed) return rates_total;
+   last_closed=current_bar;
    int pivot=InpRightBars+1;
    HighBuffer[pivot]=EMPTY_VALUE;
    LowBuffer[pivot]=EMPTY_VALUE;
