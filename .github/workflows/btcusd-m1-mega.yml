@@ -1,0 +1,155 @@
+name: BTCUSD M1 history to MEGA (chunked)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: btcusd-m1-mega-upload
+  cancel-in-progress: false
+
+jobs:
+  download-and-upload:
+    name: Download BTCUSD 1m data and upload chunks in order
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: Install rclone and jq
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y jq
+          curl -fsSL https://rclone.org/install.sh | sudo bash
+
+      - name: Configure MEGA
+        env:
+          MEGA_USER: ${{ secrets.MEGA_USER }}
+          MEGA_PASSWORD: ${{ secrets.MEGA_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$MEGA_USER" || { echo "::error::Missing MEGA_USER repository secret"; exit 1; }
+          test -n "$MEGA_PASSWORD" || { echo "::error::Missing MEGA_PASSWORD repository secret"; exit 1; }
+          mkdir -p "$HOME/.config/rclone"
+          {
+            printf '[mega]\n'
+            printf 'type = mega\n'
+            printf 'user = %s\n' "$MEGA_USER"
+            printf 'pass = %s\n' "$(rclone obscure "$MEGA_PASSWORD")"
+          } > "$HOME/.config/rclone/rclone.conf"
+          chmod 600 "$HOME/.config/rclone/rclone.conf"
+          rclone lsd mega:
+
+      - name: Download, split, and upload each chunk sequentially
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p out
+          BASE_REMOTE="mega:TraderSI/BTCUSD_M1"
+          rclone mkdir "$BASE_REMOTE/history"
+          rclone mkdir "$BASE_REMOTE/updates"
+
+          upload_dataset() {
+            local label="$1"
+            local url="$2"
+            local filename="$3"
+            local expected_sha="$4"
+            local remote_dir="$BASE_REMOTE/$label"
+            local source="out/$filename"
+            local prefix="out/$label/chunk-"
+
+            mkdir -p "out/$label"
+            echo "::group::Download $label"
+            curl --fail --location --retry 8 --retry-all-errors --retry-delay 10 "$url" --output "$source"
+            test -s "$source"
+
+            if [[ "$filename" == *.gz ]]; then
+              gzip -t "$source"
+            fi
+
+            local source_sha
+            source_sha="$(sha256sum "$source" | awk '{print $1}')"
+            if [[ -n "$expected_sha" && "$source_sha" != "$expected_sha" ]]; then
+              echo "::error::SHA256 mismatch for $filename: $source_sha"
+              exit 1
+            fi
+            echo "Downloaded $filename; bytes=$(stat -c%s "$source"); sha256=$source_sha"
+            echo "::endgroup::"
+
+            # 20 MiB binary chunks; each is uploaded and size-verified before the next starts.
+            split --bytes=20M --numeric-suffixes=0 --suffix-length=3 "$source" "$prefix"
+
+            local manifest="out/$label-MANIFEST.txt"
+            {
+              echo "Dataset: $filename"
+              echo "Source: $url"
+              echo "Source SHA256: $source_sha"
+              echo "Source bytes: $(stat -c%s "$source")"
+              echo "Chunk size: 20 MiB (last chunk may be smaller)"
+              echo "Chunks (SHA256  filename):"
+            } > "$manifest"
+
+            local chunk
+            for chunk in "${prefix}"*; do
+              [[ -f "$chunk" ]] || continue
+              local name size uploaded
+              name="$(basename "$chunk")"
+              size="$(stat -c%s "$chunk")"
+              sha256sum "$chunk" >> "$manifest"
+              uploaded=0
+
+              echo "::group::Upload $label/$name ($size bytes)"
+              for attempt in 1 2 3 4 5; do
+                if rclone copyto "$chunk" "$remote_dir/$name" \
+                    --transfers 1 --checkers 1 --retries 2 --low-level-retries 5 \
+                    --contimeout 60s --timeout 10m; then
+                  if rclone lsjson "$remote_dir" --files-only |
+                      jq -e --arg n "$name" --argjson s "$size" \
+                        '.[] | select(.Name == $n and .Size == $s)' >/dev/null; then
+                    uploaded=1
+                    break
+                  fi
+                fi
+                echo "Attempt $attempt did not verify; retrying..."
+                sleep $((attempt * 15))
+              done
+
+              if [[ "$uploaded" -ne 1 ]]; then
+                echo "::error::Upload/size verification failed for $name"
+                exit 1
+              fi
+              echo "Verified on MEGA: $name"
+              echo "::endgroup::"
+            done
+
+            # Upload manifest only after every chunk in this dataset has verified.
+            rclone copyto "$manifest" "$remote_dir/MANIFEST.txt" \
+              --transfers 1 --checkers 1 --retries 3 --low-level-retries 5
+            echo "$label complete: all chunks uploaded in sequence."
+          }
+
+          upload_dataset \
+            "history" \
+            "https://raw.githubusercontent.com/ff137/bitstamp-btcusd-minute-data/main/data/historical/btcusd_bitstamp_1min_2012-2025.csv.gz" \
+            "btcusd_bitstamp_1min_2012-2025.csv.gz" \
+            "1be152060b39327b669cbed236eeb283191fadaf3862f76c1e974be54ceb1a20"
+
+          upload_dataset \
+            "updates" \
+            "https://raw.githubusercontent.com/ff137/bitstamp-btcusd-minute-data/main/data/updates/btcusd_bitstamp_1min_latest.csv" \
+            "btcusd_bitstamp_1min_latest.csv" \
+            ""
+
+          {
+            echo "## BTCUSD M1 upload complete"
+            echo "- MEGA folder: `TraderSI/BTCUSD_M1/`"
+            echo "- Historical archive: `history/`"
+            echo "- Latest updates CSV: `updates/`"
+            echo "- Chunk size: 20 MiB"
+            echo "- Upload order: sequential, with remote size verification after every chunk"
+            echo "- Re-runs safely overwrite/reuse identically named chunks."
+          } >> "$GITHUB_STEP_SUMMARY"
