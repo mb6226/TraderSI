@@ -90,6 +90,13 @@ jobs:
               echo "Source SHA256: $source_sha"
               echo "Source bytes: $(stat -c%s "$source")"
               echo "Chunk size: 20 MiB (last chunk may be smaller)"
+              if [[ "$label" == "history" ]]; then
+                echo "Data license: CC BY-SA 4.0"
+                echo "Required attribution: Zielak (mczielinski), Bitcoin Historical Data, Kaggle"
+              else
+                echo "Data license: CC BY 4.0"
+                echo "Suggested attribution: Bitstamp BTC/USD minute data, github.com/ff137/bitstamp-btcusd-minute-data"
+              fi
               echo "Chunks (SHA256  filename):"
             } > "$manifest"
 
@@ -151,5 +158,5 @@ jobs:
             echo "- Latest updates CSV: `updates/`"
             echo "- Chunk size: 20 MiB"
             echo "- Upload order: sequential, with remote size verification after every chunk"
-            echo "- Re-runs safely overwrite/reuse identically named chunks."
+            echo "- Data license and attribution details are in each folder's MANIFEST.txt"
           } >> "$GITHUB_STEP_SUMMARY"
