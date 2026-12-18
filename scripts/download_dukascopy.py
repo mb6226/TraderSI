@@ -15,7 +15,7 @@ SYMBOLS = {
 }
 BASE = "https://datafeed.dukascopy.com/datafeed"
 
-def fetch(url, attempts=5):
+def fetch(url, attempts=12):
     for n in range(attempts):
         try:
             req = Request(url, headers={"User-Agent":"TraderSI-historical-data/1.0"})
@@ -24,9 +24,12 @@ def fetch(url, attempts=5):
         except (HTTPError, URLError, TimeoutError, OSError) as e:
             if isinstance(e, HTTPError) and e.code == 404:
                 return b""
-            if n == attempts - 1:
+            retryable = not isinstance(e, HTTPError) or e.code in (408, 425, 429) or 500 <= e.code < 600
+            if not retryable or n == attempts - 1:
                 raise
-            time.sleep(min(2 ** n, 30))
+            delay = min(2 ** min(n, 7), 120)
+            print(f"Temporary Dukascopy error ({e}); retry {n + 1}/{attempts} in {delay}s", file=sys.stderr, flush=True)
+            time.sleep(delay)
     return b""
 
 def decode_hour(blob, scale, hour_start):
@@ -56,10 +59,17 @@ def main():
     start = datetime(a.year, 1, 1, tzinfo=timezone.utc)
     end = datetime(a.year + 1, 1, 1, tzinfo=timezone.utc)
     rows = []
+    cache_dir = Path(a.out) / ".hour-cache" / a.symbol / str(a.year)
+    cache_dir.mkdir(parents=True, exist_ok=True)
     hour = start
     while hour < end:
-        url = f"{BASE}/{feed_symbol}/{hour.year}/{hour.month-1:02d}/{hour.day:02d}/{hour.hour:02d}h_candles_min_1.bi5"
-        payload = fetch(url)
+        cache_file = cache_dir / (hour.strftime("%Y%m%d%H") + ".bi5")
+        if cache_file.exists():
+            payload = cache_file.read_bytes()
+        else:
+            url = f"{BASE}/{feed_symbol}/{hour.year}/{hour.month-1:02d}/{hour.day:02d}/{hour.hour:02d}h_candles_min_1.bi5"
+            payload = fetch(url)
+            cache_file.write_bytes(payload)
         rows.extend(decode_hour(payload, scale, hour))
         hour += timedelta(hours=1)
     rows.sort(key=lambda x: x[0])
