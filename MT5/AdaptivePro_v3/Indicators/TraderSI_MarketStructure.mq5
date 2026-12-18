@@ -41,7 +41,7 @@ int OnCalculate(const int rates_total,const int prev_calculated,const datetime &
    int need=InpLeftBars+InpRightBars+3;
    if(CopyRates(_Symbol,_Period,1,need,r)<need) return rates_total;
    bool ph=true,pl=true;
-   for(int i=pivot;i<=pivot+InpLeftBars-1;i++)
+   for(int i=pivot+1;i<=pivot+InpLeftBars;i++)
    {
       int idx=i-1;
       if(r[pivot-1].high<=r[idx].high) ph=false;
