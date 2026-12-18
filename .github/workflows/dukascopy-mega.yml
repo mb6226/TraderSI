@@ -1,4 +1,4 @@
-name: Full Dukascopy M1 history to MEGA
+name: Dukascopy USDINDEX M1 history to MEGA
 
 on:
   workflow_dispatch:
@@ -7,12 +7,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: dukascopy-full-history
+  group: dukascopy-usdindex-history
   cancel-in-progress: false
 
 jobs:
   full-history:
-    name: Download and upload available M1 markets
+    name: Download and upload USDINDEX M1
     runs-on: ubuntu-latest
     timeout-minutes: 350
     steps:
@@ -60,9 +60,9 @@ jobs:
           rclone mkdir "mega:TraderSI/M1"
           # dukascopy-node currently lists BTCUSD M1 as not published; do not fabricate it.
           echo "BTCUSD M1 is not published by dukascopy-node; skipping BTCUSD."
-          symbols=(EURUSD XAUUSD DJ30 WTI)
+          symbols=(USDINDEX)
           for symbol in "${symbols[@]}"; do
-            for year in $(seq 2003 2026); do
+            for year in $(seq 2017 2026); do
               file="out/${symbol}_M1_${year}.csv.gz"
               name="$(basename "$file")"
               echo "Processing full year: ${symbol} ${year}"
@@ -104,4 +104,4 @@ jobs:
 
       - name: Summary
         if: always()
-        run: echo "Yearly history job finished. Check logs for processed and skipped annual files."
+        run: echo "USDINDEX M1 yearly history job finished. Check logs for processed and skipped annual files."
