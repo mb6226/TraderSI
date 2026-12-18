@@ -174,7 +174,25 @@ void OnTick()
       string status;
       if(g_signals.Evaluate(g_cfg.symbol,regime,g_cfg.enable_trend,g_cfg.enable_sweep,g_cfg.enable_range,
                             g_trend,g_sweep,g_range,signal,status))
-      { signal_state=status; TryOpenTrade(signal); }
+      {
+         double support=0.0,resistance=0.0;
+         g_levels.GetRecentLevels(g_cfg.symbol,PERIOD_M15,32,support,resistance);
+         double risk_distance=MathAbs(signal.entry-signal.stop_loss);
+         bool structure_ok=true;
+         double swing_high=g_structure.LastSwingHigh(),swing_low=g_structure.LastSwingLow();
+         if(signal.direction==TSI_DIR_BUY)
+         {
+            if(swing_low>0.0 && signal.entry<swing_low) structure_ok=false;
+            if(resistance>signal.entry && resistance-signal.entry<risk_distance*0.8) structure_ok=false;
+         }
+         if(signal.direction==TSI_DIR_SELL)
+         {
+            if(swing_high>0.0 && signal.entry>swing_high) structure_ok=false;
+            if(support<signal.entry && signal.entry-support<risk_distance*0.8) structure_ok=false;
+         }
+         if(structure_ok) { signal_state=status; TryOpenTrade(signal); }
+         else signal_state="Blocked by market structure / nearby S-R confluence";
+      }
       else signal_state=status;
    }
    g_dashboard.Render(g_cfg.symbol,regime,adx_val,session_state,news_state,signal_state,
