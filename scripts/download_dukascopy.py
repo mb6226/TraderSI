@@ -51,6 +51,7 @@ def main():
     p.add_argument("--year", required=True, type=int)
     p.add_argument("--month", required=True, type=int, choices=range(1,13))
     p.add_argument("--out", default="out")
+    p.add_argument("--allow-empty", action="store_true", help="Skip months with no Dukascopy candles.")
     a = p.parse_args()
     feed_symbol, scale = SYMBOLS[a.symbol]
     start = datetime(a.year, a.month, 1, tzinfo=timezone.utc)
@@ -71,7 +72,11 @@ def main():
             unique[ts] = r
     rows = [unique[k] for k in sorted(unique)]
     if not rows:
-        raise SystemExit(f"No candles returned for {a.symbol} {a.year}-{a.month:02d}; refusing to publish an empty chunk.")
+        message = f"No candles returned for {a.symbol} {a.year}-{a.month:02d}."
+        if a.allow_empty:
+            print(f"SKIP: {message}")
+            return 0
+        raise SystemExit(message + " Refusing to publish an empty chunk.")
     outdir = Path(a.out); outdir.mkdir(parents=True, exist_ok=True)
     path = outdir / f"{a.symbol}_M1_{a.year}-{a.month:02d}.csv.gz"
     with path.open("wb") as raw:
