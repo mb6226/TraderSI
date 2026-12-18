@@ -1,0 +1,9 @@
+test_id,scenario,regime,session,news_filter,spread_model,commission,slippage,period,data_quality,required_output
+T001,baseline,all,London+NY,manual,variable,broker_realistic,enabled,2018-2026,real_ticks,net_profit_max_dd_trade_count
+T002,trend_only,trend,London+NY,manual,variable,broker_realistic,enabled,2018-2026,real_ticks,trend_module_contribution
+T003,sweep_only,trend_transition,London+NY,manual,variable,broker_realistic,enabled,2018-2026,real_ticks,sweep_module_contribution
+T004,range_only,range,London+NY,manual,variable,broker_realistic,enabled,2018-2026,real_ticks,range_module_contribution
+T005,without_news,all,London+NY,off,variable,broker_realistic,enabled,2018-2026,real_ticks,news_filter_ablation
+T006,wide_spread,all,London+NY,manual,stress,broker_realistic,enabled,2018-2026,real_ticks,spread_sensitivity
+T007,walk_forward,all,rolling,manual,variable,broker_realistic,enabled,rolling,real_ticks,out_of_sample_metrics
+T008,monte_carlo,all,rolling,manual,randomized,broker_realistic,enabled,trade_shuffle,trade_list,confidence_intervals
