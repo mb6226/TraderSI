@@ -37,6 +37,14 @@ jobs:
           pass = $(rclone obscure "$MEGA_PASSWORD")
           EOF
 
+      - name: Restore hourly download checkpoints
+        uses: actions/cache@v4
+        with:
+          path: out/.hour-cache
+          key: dukascopy-hour-cache-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: |
+            dukascopy-hour-cache-${{ runner.os }}-
+
       - name: Download and upload complete yearly files
         shell: bash
         run: |
@@ -80,6 +88,8 @@ jobs:
                 exit 1
               fi
               rm -f "$file"
+              # The yearly archive is safely on MEGA; its hourly cache is no longer needed.
+              rm -rf "out/.hour-cache/$symbol/$year"
             done
           done
 
