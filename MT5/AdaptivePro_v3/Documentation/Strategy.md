@@ -1,7 +1,7 @@
 # TraderSI Adaptive Pro v3 — Strategy Specification
 
 ## Scope
-EURUSD only by default; M15 execution, H1 confirmation, H4 directional bias. Intended trading window is configurable UTC hours approximating London/New York overlap and adjacent liquid hours. This is a research hypothesis, not a proven edge.
+EURUSD only by default; M15 execution, H1 confirmation, H4 directional bias. Intended trading window is configurable UTC hours covering the combined London and New York active window (default 07:00–22:00 UTC). This is a research hypothesis, not a proven edge.
 
 ## Pipeline
 1. MarketRegimeDetector classifies M15 using ADX and EMA separation into trend, range, transition, or unknown.
