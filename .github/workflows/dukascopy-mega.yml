@@ -22,6 +22,13 @@ jobs:
         with:
           python-version: "3.12"
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Prepare output directory
+        run: mkdir -p out
+
       - name: Configure MEGA remote
         env:
           MEGA_USER: ${{ secrets.MEGA_USER }}
@@ -65,6 +72,8 @@ jobs:
                 continue
               fi
 
+              # Fetch hourly BI5 files concurrently with Node.js; Python decodes and validates them.
+              node scripts/download_dukascopy.mjs --symbol "$symbol" --year "$year" --out out --concurrency 8
               python scripts/download_dukascopy.py --symbol "$symbol" --year "$year" --out out --allow-empty
 
               if [[ ! -s "$file" ]]; then
