@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   full-history:
-    name: Download and upload all five markets
+    name: Download and upload available M1 markets
     runs-on: ubuntu-latest
     timeout-minutes: 350
     steps:
@@ -24,10 +24,6 @@ jobs:
 
       - name: Install dukascopy-node downloader
         run: npm install --global dukascopy-node@1.52.0
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
 
       - name: Prepare output directory
         run: mkdir -p out
@@ -47,11 +43,11 @@ jobs:
           pass = $(rclone obscure "$MEGA_PASSWORD")
           EOF
 
-      - name: Restore hourly download checkpoints
+      - name: Restore dukascopy-node download cache
         uses: actions/cache@v4
         with:
           path: out/.dukascopy-cache
-          key: dukascopy-hour-cache-${{ runner.os }}-${{ github.run_id }}
+          key: dukascopy-node-cache-${{ runner.os }}-${{ github.run_id }}
           restore-keys: |
             dukascopy-hour-cache-${{ runner.os }}-
 
@@ -101,7 +97,7 @@ jobs:
                 exit 1
               fi
               rm -f "$file"
-              # The yearly archive is safely on MEGA; its hourly cache is no longer needed.
+              # The yearly archive is safely on MEGA; its package cache is no longer needed.
               rm -rf "out/.dukascopy-cache/$symbol/$year"
             done
           done
