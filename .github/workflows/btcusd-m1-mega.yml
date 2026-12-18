@@ -1,4 +1,4 @@
-name: BTCUSD M1 history to MEGA (chunked)
+name: BTCUSD M1 annual CSV.GZ to MEGA
 
 on:
   workflow_dispatch:
@@ -11,17 +11,15 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  download-and-upload:
-    name: Download BTCUSD 1m data and upload chunks in order
+  download-split-upload:
+    name: Build annual CSV.GZ files and upload sequentially
     runs-on: ubuntu-latest
     timeout-minutes: 350
     steps:
-      - name: Install rclone and jq
+      - name: Install rclone
         shell: bash
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y jq
           curl -fsSL https://rclone.org/install.sh | sudo bash
 
       - name: Configure MEGA
@@ -43,120 +41,169 @@ jobs:
           chmod 600 "$HOME/.config/rclone/rclone.conf"
           rclone lsd mega:
 
-      - name: Download, split, and upload each chunk sequentially
+      - name: Download source datasets
         shell: bash
         run: |
           set -euo pipefail
+          mkdir -p source annual
+          curl --fail --location --retry 8 --retry-all-errors --retry-delay 10 \
+            "https://raw.githubusercontent.com/ff137/bitstamp-btcusd-minute-data/main/data/historical/btcusd_bitstamp_1min_2012-2025.csv.gz" \
+            --output source/history.csv.gz
+          curl --fail --location --retry 8 --retry-all-errors --retry-delay 10 \
+            "https://raw.githubusercontent.com/ff137/bitstamp-btcusd-minute-data/main/data/updates/btcusd_bitstamp_1min_latest.csv" \
+            --output source/updates.csv
+          gzip -t source/history.csv.gz
+          HIST_SHA="$(sha256sum source/history.csv.gz | awk '{print $1}')"
+          EXPECTED_HIST_SHA="1be152060b39327b669cbed236eeb283191fadaf3862f76c1e974be54ceb1a20"
+          test "$HIST_SHA" = "$EXPECTED_HIST_SHA" || {
+            echo "::error::Historical source SHA256 mismatch: $HIST_SHA"
+            exit 1
+          }
+          echo "Historical source SHA256: $HIST_SHA"
+          echo "Updates source SHA256: $(sha256sum source/updates.csv | awk '{print $1}')"
 
-          mkdir -p out
-          BASE_REMOTE="mega:TraderSI/BTCUSD_M1"
-          rclone mkdir "$BASE_REMOTE/history"
-          rclone mkdir "$BASE_REMOTE/updates"
+      - name: Merge, deduplicate, and create one gzip CSV per UTC year
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import csv
+          import gzip
+          import heapq
+          from datetime import datetime, timezone
+          from pathlib import Path
 
-          upload_dataset() {
-            local label="$1"
-            local url="$2"
-            local filename="$3"
-            local expected_sha="$4"
-            local remote_dir="$BASE_REMOTE/$label"
-            local source="out/$filename"
-            local prefix="out/$label/chunk-"
+          HIST = Path("source/history.csv.gz")
+          UPDATES = Path("source/updates.csv")
+          OUT = Path("annual")
+          OUT.mkdir(exist_ok=True)
 
-            mkdir -p "out/$label"
-            echo "::group::Download $label"
-            curl --fail --location --retry 8 --retry-all-errors --retry-delay 10 "$url" --output "$source"
-            test -s "$source"
+          def rows(path, compressed):
+              opener = gzip.open if compressed else open
+              with opener(path, "rt", newline="", encoding="utf-8") as f:
+                  reader = csv.reader(f)
+                  header = next(reader)
+                  if not header or header[0].strip().lower() != "timestamp":
+                      raise SystemExit(f"Unexpected CSV header in {path}: {header}")
+                  for row in reader:
+                      if not row:
+                          continue
+                      try:
+                          ts = int(row[0])
+                      except (ValueError, IndexError):
+                          continue
+                      yield (ts, row)
 
-            if [[ "$filename" == *.gz ]]; then
-              gzip -t "$source"
-            fi
+          # Both source files are timestamp-ordered. On equal timestamps,
+          # updates comes second and wins during deduplication.
+          merged = heapq.merge(
+              rows(HIST, True),
+              rows(UPDATES, False),
+              key=lambda item: item[0],
+          )
 
-            local source_sha
-            source_sha="$(sha256sum "$source" | awk '{print $1}')"
-            if [[ -n "$expected_sha" && "$source_sha" != "$expected_sha" ]]; then
-              echo "::error::SHA256 mismatch for $filename: $source_sha"
+          header = ["timestamp", "open", "high", "low", "close", "volume"]
+          current_year = None
+          out_file = None
+          writer = None
+          pending_ts = None
+          pending_row = None
+          counts = {}
+
+          def emit(ts, row):
+              global current_year, out_file, writer
+              year = datetime.fromtimestamp(ts, timezone.utc).year
+              if year != current_year:
+                  if out_file:
+                      out_file.close()
+                  current_year = year
+                  out_file = gzip.open(OUT / f"{year}.csv.gz", "wt", newline="", encoding="utf-8", compresslevel=6)
+                  writer = csv.writer(out_file, lineterminator="\n")
+                  writer.writerow(header)
+                  counts[year] = 0
+              writer.writerow(row)
+              counts[year] += 1
+
+          for ts, row in merged:
+              if len(row) != len(header):
+                  raise SystemExit(f"Unexpected column count at timestamp {ts}: {row}")
+              if pending_ts is None:
+                  pending_ts, pending_row = ts, row
+              elif ts == pending_ts:
+                  pending_row = row
+              else:
+                  emit(pending_ts, pending_row)
+                  pending_ts, pending_row = ts, row
+
+          if pending_ts is not None:
+              emit(pending_ts, pending_row)
+          if out_file:
+              out_file.close()
+
+          if not counts:
+              raise SystemExit("No rows found in source datasets")
+
+          with open(OUT / "MANIFEST.txt", "w", encoding="utf-8") as m:
+              m.write("BTCUSD Bitstamp 1-minute OHLCV, partitioned by UTC calendar year\n")
+              m.write("Columns: timestamp,open,high,low,close,volume\n")
+              m.write("Rows are sorted by timestamp; duplicate timestamps are removed, with updates.csv taking precedence.\n")
+              m.write("Historical source: ff137/bitstamp-btcusd-minute-data data/historical/btcusd_bitstamp_1min_2012-2025.csv.gz\n")
+              m.write("Updates source: ff137/bitstamp-btcusd-minute-data data/updates/btcusd_bitstamp_1min_latest.csv\n")
+              m.write("Historical data license: CC BY-SA 4.0. Required attribution: Zielak (mczielinski), Bitcoin Historical Data, Kaggle.\n")
+              m.write("Daily updates license: CC BY 4.0. Suggested attribution: Bitstamp BTC/USD minute data, github.com/ff137/bitstamp-btcusd-minute-data.\n")
+              m.write("\nAnnual files (UTC year, rows, compressed bytes, SHA256):\n")
+              for year in sorted(counts):
+                  p = OUT / f"{year}.csv.gz"
+                  import hashlib
+                  digest = hashlib.sha256(p.read_bytes()).hexdigest()
+                  m.write(f"{p.name}\t{counts[year]}\t{p.stat().st_size}\t{digest}\n")
+          print("Created annual files:")
+          for year in sorted(counts):
+              p = OUT / f"{year}.csv.gz"
+              print(f"{p.name}: {counts[year]} rows, {p.stat().st_size} bytes")
+          PY
+
+      - name: Upload annual files one by one and verify each
+        shell: bash
+        run: |
+          set -euo pipefail
+          REMOTE="mega:TraderSI/BTCUSD_M1"
+          rclone mkdir "$REMOTE"
+          for file in annual/[0-9][0-9][0-9][0-9].csv.gz; do
+            name="$(basename "$file")"
+            size="$(stat -c%s "$file")"
+            verified=0
+            echo "::group::Upload $name ($size bytes)"
+            for attempt in 1 2 3 4 5; do
+              if rclone copyto "$file" "$REMOTE/$name" \
+                  --transfers 1 --checkers 1 --retries 2 --low-level-retries 5 \
+                  --contimeout 60s --timeout 10m; then
+                if rclone lsjson "$REMOTE" --files-only |
+                    jq -e --arg n "$name" --argjson s "$size" \
+                      '.[] | select(.Name == $n and .Size == $s)' >/dev/null; then
+                  verified=1
+                  break
+                fi
+              fi
+              echo "Attempt $attempt did not verify; retrying..."
+              sleep $((attempt * 15))
+            done
+            if [[ "$verified" -ne 1 ]]; then
+              echo "::error::Upload/size verification failed for $name"
               exit 1
             fi
-            echo "Downloaded $filename; bytes=$(stat -c%s "$source"); sha256=$source_sha"
+            echo "Verified on MEGA: $name"
             echo "::endgroup::"
+          done
 
-            # 20 MiB binary chunks; each is uploaded and size-verified before the next starts.
-            split --bytes=20M --numeric-suffixes=0 --suffix-length=3 "$source" "$prefix"
-
-            local manifest="out/$label-MANIFEST.txt"
-            {
-              echo "Dataset: $filename"
-              echo "Source: $url"
-              echo "Source SHA256: $source_sha"
-              echo "Source bytes: $(stat -c%s "$source")"
-              echo "Chunk size: 20 MiB (last chunk may be smaller)"
-              if [[ "$label" == "history" ]]; then
-                echo "Data license: CC BY-SA 4.0"
-                echo "Required attribution: Zielak (mczielinski), Bitcoin Historical Data, Kaggle"
-              else
-                echo "Data license: CC BY 4.0"
-                echo "Suggested attribution: Bitstamp BTC/USD minute data, github.com/ff137/bitstamp-btcusd-minute-data"
-              fi
-              echo "Chunks (SHA256  filename):"
-            } > "$manifest"
-
-            local chunk
-            for chunk in "${prefix}"*; do
-              [[ -f "$chunk" ]] || continue
-              local name size uploaded
-              name="$(basename "$chunk")"
-              size="$(stat -c%s "$chunk")"
-              sha256sum "$chunk" >> "$manifest"
-              uploaded=0
-
-              echo "::group::Upload $label/$name ($size bytes)"
-              for attempt in 1 2 3 4 5; do
-                if rclone copyto "$chunk" "$remote_dir/$name" \
-                    --transfers 1 --checkers 1 --retries 2 --low-level-retries 5 \
-                    --contimeout 60s --timeout 10m; then
-                  if rclone lsjson "$remote_dir" --files-only |
-                      jq -e --arg n "$name" --argjson s "$size" \
-                        '.[] | select(.Name == $n and .Size == $s)' >/dev/null; then
-                    uploaded=1
-                    break
-                  fi
-                fi
-                echo "Attempt $attempt did not verify; retrying..."
-                sleep $((attempt * 15))
-              done
-
-              if [[ "$uploaded" -ne 1 ]]; then
-                echo "::error::Upload/size verification failed for $name"
-                exit 1
-              fi
-              echo "Verified on MEGA: $name"
-              echo "::endgroup::"
-            done
-
-            # Upload manifest only after every chunk in this dataset has verified.
-            rclone copyto "$manifest" "$remote_dir/MANIFEST.txt" \
-              --transfers 1 --checkers 1 --retries 3 --low-level-retries 5
-            echo "$label complete: all chunks uploaded in sequence."
-          }
-
-          upload_dataset \
-            "history" \
-            "https://raw.githubusercontent.com/ff137/bitstamp-btcusd-minute-data/main/data/historical/btcusd_bitstamp_1min_2012-2025.csv.gz" \
-            "btcusd_bitstamp_1min_2012-2025.csv.gz" \
-            "1be152060b39327b669cbed236eeb283191fadaf3862f76c1e974be54ceb1a20"
-
-          upload_dataset \
-            "updates" \
-            "https://raw.githubusercontent.com/ff137/bitstamp-btcusd-minute-data/main/data/updates/btcusd_bitstamp_1min_latest.csv" \
-            "btcusd_bitstamp_1min_latest.csv" \
-            ""
-
+          # Manifest is uploaded only after all yearly files have been verified.
+          rclone copyto annual/MANIFEST.txt "$REMOTE/MANIFEST.txt" \
+            --transfers 1 --checkers 1 --retries 3 --low-level-retries 5
           {
-            echo "## BTCUSD M1 upload complete"
+            echo "## BTCUSD M1 annual upload complete"
             echo "- MEGA folder: `TraderSI/BTCUSD_M1/`"
-            echo "- Historical archive: `history/`"
-            echo "- Latest updates CSV: `updates/`"
-            echo "- Chunk size: 20 MiB"
-            echo "- Upload order: sequential, with remote size verification after every chunk"
-            echo "- Data license and attribution details are in each folder's MANIFEST.txt"
+            echo "- Format: one `YYYY.csv.gz` file per UTC calendar year"
+            echo "- Duplicate timestamps removed; updates source takes precedence"
+            echo "- Each annual file was uploaded and size-verified before the next started"
+            echo "- Attribution and license details are in `MANIFEST.txt`"
           } >> "$GITHUB_STEP_SUMMARY"
