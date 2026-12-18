@@ -1,7 +1,9 @@
 #!/usr/bin/env node
-// Parallel Dukascopy M1 hourly downloader. Python handles BI5 decoding/CSV output.
-import { mkdir, readFile, writeFile, rename, stat } from "node:fs/promises";
+// Download annual M1 candles through the dukascopy-node package and write normalized CSV.GZ.
+import { mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import path from "node:path";
+import { spawn } from "node:child_process";
+import { gzipSync } from "node:zlib";
 
 const args = Object.fromEntries(process.argv.slice(2).map((v, i, a) =>
   v.startsWith("--") ? [v.slice(2), a[i + 1]] : null
@@ -9,80 +11,97 @@ const args = Object.fromEntries(process.argv.slice(2).map((v, i, a) =>
 const symbol = args.symbol;
 const year = Number(args.year);
 const out = args.out || "out";
-const concurrency = Math.max(1, Math.min(16, Number(args.concurrency || 8)));
-const symbols = {
-  EURUSD: "EURUSD",
-  XAUUSD: "XAUUSD",
-  BTCUSD: "BTCUSD",
-  DJ30: "USA30.IDX/USD",
-  WTI: "LIGHT.CMD/USD",
+const instruments = {
+  EURUSD: "eurusd",
+  XAUUSD: "xauusd",
+  DJ30: "usa30idxusd",
+  WTI: "lightcmdusd",
 };
-if (!symbols[symbol] || !Number.isInteger(year) || year < 2003 || year > 2026) {
-  console.error("Usage: node scripts/download_dukascopy.mjs --symbol SYMBOL --year YEAR [--out out] [--concurrency 8]");
+if (!instruments[symbol] || !Number.isInteger(year) || year < 2003 || year > 2026) {
+  console.error("Usage: node scripts/download_dukascopy.mjs --symbol EURUSD|XAUUSD|DJ30|WTI --year YEAR [--out out]");
   process.exit(2);
 }
 
-const cacheDir = path.join(out, ".hour-cache", symbol, String(year));
+const from = `${year}-01-01`;
+const to = `${year + 1}-01-01`;
+const rawDir = path.join(out, ".raw");
+const cacheDir = path.join(out, ".dukascopy-cache", symbol, String(year));
+const rawName = `${symbol}_M1_${year}`;
+await mkdir(rawDir, { recursive: true });
 await mkdir(cacheDir, { recursive: true });
-const hours = [];
-const start = Date.UTC(year, 0, 1);
-const end = Date.UTC(year + 1, 0, 1);
-for (let t = start; t < end; t += 3600000) hours.push(t);
+const rawFile = path.join(rawDir, rawName + ".csv");
 
-let next = 0, done = 0, downloaded = 0, cached = 0;
-async function fetchHour(t) {
-  const d = new Date(t);
-  const stamp = [
-    d.getUTCFullYear(),
-    String(d.getUTCMonth() + 1).padStart(2, "0"),
-    String(d.getUTCDate()).padStart(2, "0"),
-    String(d.getUTCHours()).padStart(2, "0"),
-  ].join("");
-  const file = path.join(cacheDir, stamp + ".bi5");
-  try { await stat(file); cached++; return; } catch {}
-  const url = `https://datafeed.dukascopy.com/datafeed/${symbols[symbol]}/${year}/${String(d.getUTCMonth()).padStart(2, "0")}/${String(d.getUTCDate()).padStart(2, "0")}/${String(d.getUTCHours()).padStart(2, "0")}h_candles_min_1.bi5`;
-  for (let attempt = 1; attempt <= 12; attempt++) {
-    try {
-      const response = await fetch(url, {
-        headers: { "User-Agent": "TraderSI-historical-data/2.0" },
-        signal: AbortSignal.timeout(45000),
-      });
-      if (response.status === 404) {
-        await writeFile(file, Buffer.alloc(0));
-        downloaded++;
-        return;
-      }
-      if (!response.ok) {
-        if (![408, 425, 429].includes(response.status) && response.status < 500) {
-          throw new Error(`HTTP ${response.status} for ${url}`);
-        }
-        throw new Error(`HTTP ${response.status}`);
-      }
-      const bytes = Buffer.from(await response.arrayBuffer());
-      const temp = file + ".tmp";
-      await writeFile(temp, bytes);
-      await rename(temp, file);
-      downloaded++;
-      return;
-    } catch (error) {
-      if (attempt === 12) throw new Error(`${url}: ${error.message}`);
-      const delay = Math.min(1000 * (2 ** Math.min(attempt - 1, 6)), 60000);
-      console.error(`Retry ${attempt}/12 after ${error.message}; waiting ${delay / 1000}s`);
-      await new Promise(resolve => setTimeout(resolve, delay));
-    }
-  }
+const cliArgs = [
+  "-i", instruments[symbol],
+  "-from", from,
+  "-to", to,
+  "-t", "m1",
+  "-f", "csv",
+  "-v",
+  "-vu", "units",
+  "-dir", rawDir,
+  "-fn", rawName,
+  "--cache",
+  "--cache-path", cacheDir,
+  "--retries", "5",
+  "--retry-pause", "2000",
+  "--retry-on-empty",
+  "--batch-size", "10",
+  "--batch-pause", "1000",
+];
+
+console.log(`Running dukascopy-node v1.52.0: ${symbol} ${from} to ${to} (M1)`);
+const child = spawn("dukascopy-node", cliArgs, { stdio: "inherit" });
+const exitCode = await new Promise((resolve, reject) => {
+  child.once("error", reject);
+  child.once("close", resolve);
+});
+if (exitCode !== 0) {
+  throw new Error(`dukascopy-node exited with code ${exitCode} for ${symbol} ${year}`);
 }
 
-async function worker() {
-  while (true) {
-    const i = next++;
-    if (i >= hours.length) return;
-    await fetchHour(hours[i]);
-    done++;
-    if (done % 250 === 0 || done === hours.length) {
-      console.log(`[${symbol} ${year}] ${done}/${hours.length} hours; new=${downloaded}, cached=${cached}`);
-    }
-  }
+let csv;
+try {
+  csv = await readFile(rawFile, "utf8");
+} catch {
+  console.log(`No output file for ${symbol} ${year}; no M1 candles published for this period.`);
+  process.exit(0);
 }
-await Promise.all(Array.from({ length: concurrency }, worker));
-console.log(`Prefetch complete: ${symbol} ${year}; new=${downloaded}; cached=${cached}; concurrency=${concurrency}`);
+const lines = csv.trim().split(/\r?\n/);
+if (lines.length < 2) {
+  console.log(`No M1 candles for ${symbol} ${year}; skipping empty annual chunk.`);
+  await rm(rawFile, { force: true });
+  process.exit(0);
+}
+
+const header = lines[0].split(",").map(x => x.trim().toLowerCase());
+const col = Object.fromEntries(header.map((name, i) => [name, i]));
+for (const required of ["timestamp", "open", "high", "low", "close", "volume"]) {
+  if (col[required] === undefined) throw new Error(`Missing ${required} column in dukascopy-node CSV`);
+}
+
+const output = ["timestamp_utc,open,high,low,close,volume"];
+let previous = -Infinity;
+for (const line of lines.slice(1)) {
+  if (!line.trim()) continue;
+  const cells = line.split(",");
+  const rawTs = cells[col.timestamp];
+  const ms = /^\d+(?:\.\d+)?$/.test(rawTs) ? Number(rawTs) : Date.parse(rawTs);
+  const values = ["open", "high", "low", "close", "volume"].map(k => Number(cells[col[k]]));
+  if (!Number.isFinite(ms) || !values.every(Number.isFinite)) continue;
+  const [open, high, low, close, volume] = values;
+  if (low > Math.min(open, close) || high < Math.max(open, close) || volume < 0 || ms <= previous) continue;
+  previous = ms;
+  output.push([
+    new Date(ms).toISOString().replace(".000Z", "Z"),
+    open.toFixed(8), high.toFixed(8), low.toFixed(8), close.toFixed(8), volume.toFixed(8)
+  ].join(","));
+}
+if (output.length === 1) {
+  console.log(`No valid M1 candles for ${symbol} ${year}; skipping.`);
+  await rm(rawFile, { force: true });
+  process.exit(0);
+}
+const target = path.join(out, `${symbol}_M1_${year}.csv.gz`);
+await writeFile(target, gzipSync(Buffer.from(output.join("\n") + "\n")));
+console.log(`Created ${target}; candles=${output.length - 1}; bytes=(compressed)`);
