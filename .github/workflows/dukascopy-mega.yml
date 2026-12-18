@@ -37,7 +37,7 @@ jobs:
           pass = $(rclone obscure "$MEGA_PASSWORD")
           EOF
 
-      - name: Download and upload complete history
+      - name: Download and upload complete yearly files
         shell: bash
         run: |
           set -euo pipefail
@@ -45,39 +45,42 @@ jobs:
           symbols=(EURUSD XAUUSD BTCUSD DJ30 WTI)
           for symbol in "${symbols[@]}"; do
             for year in $(seq 2003 2026); do
-              for month in $(seq 1 12); do
-                printf -v mm "%02d" "$month"
-                file="out/${symbol}_M1_${year}-${mm}.csv.gz"
-                echo "Processing ${symbol} ${year}-${mm}"
+              file="out/${symbol}_M1_${year}.csv.gz"
+              name="$(basename "$file")"
+              echo "Processing full year: ${symbol} ${year}"
 
-                python scripts/download_dukascopy.py --symbol "$symbol" --year "$year" --month "$month" --out out --allow-empty
+              # Resume safely: skip a year already present in MEGA.
+              if rclone lsf "mega:TraderSI/M1" --files-only | grep -Fxq "$name"; then
+                echo "Already exists on MEGA; skipping: $name"
+                continue
+              fi
 
-                if [[ ! -s "$file" ]]; then
-                  echo "No candles available for ${symbol} ${year}-${mm}; skipping."
-                  continue
+              python scripts/download_dukascopy.py --symbol "$symbol" --year "$year" --out out --allow-empty
+
+              if [[ ! -s "$file" ]]; then
+                echo "No candles available for ${symbol} ${year}; skipping."
+                continue
+              fi
+
+              uploaded=0
+              for attempt in 1 2 3 4 5; do
+                if rclone copyto "$file" "mega:TraderSI/M1/$name" --retries 3 --low-level-retries 10 --transfers 1 --checkers 1 --contimeout 60s --timeout 10m &&
+                   rclone lsf "mega:TraderSI/M1" --files-only | grep -Fxq "$name"; then
+                  echo "Upload verified: $name"
+                  uploaded=1
+                  break
                 fi
-
-                name="$(basename "$file")"
-                uploaded=0
-                for attempt in 1 2 3 4 5; do
-                  if rclone copyto "$file" "mega:TraderSI/M1/$name" --retries 3 --low-level-retries 10 --transfers 1 --checkers 1 --contimeout 60s --timeout 10m &&
-                     rclone ls "mega:TraderSI/M1" | grep -Fq "$name"; then
-                    echo "Upload verified: $name"
-                    uploaded=1
-                    break
-                  fi
-                  echo "Upload attempt $attempt failed for $name; retrying..."
-                  sleep $((attempt * 15))
-                done
-                if [[ "$uploaded" -ne 1 ]]; then
-                  echo "Upload failed after retries: $name" >&2
-                  exit 1
-                fi
-                rm -f "$file"
+                echo "Upload attempt $attempt failed for $name; retrying..."
+                sleep $((attempt * 15))
               done
+              if [[ "$uploaded" -ne 1 ]]; then
+                echo "Upload failed after retries: $name" >&2
+                exit 1
+              fi
+              rm -f "$file"
             done
           done
 
       - name: Summary
         if: always()
-        run: echo "Full-history job finished. Check the step logs for processed and skipped monthly chunks."
+        run: echo "Yearly history job finished. Check logs for processed and skipped annual files."
