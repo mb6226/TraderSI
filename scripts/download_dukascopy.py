@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Download one Dukascopy M1 candle month and publish a validated CSV.GZ chunk."""
+"""Download one full Dukascopy M1 calendar year and publish a validated CSV.GZ file."""
 import argparse, csv, gzip, io, lzma, math, os, struct, sys, time
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
@@ -49,13 +49,12 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--symbol", required=True, choices=SYMBOLS)
     p.add_argument("--year", required=True, type=int)
-    p.add_argument("--month", required=True, type=int, choices=range(1,13))
     p.add_argument("--out", default="out")
     p.add_argument("--allow-empty", action="store_true", help="Skip months with no Dukascopy candles.")
     a = p.parse_args()
     feed_symbol, scale = SYMBOLS[a.symbol]
-    start = datetime(a.year, a.month, 1, tzinfo=timezone.utc)
-    end = datetime(a.year + (a.month == 12), (a.month % 12) + 1, 1, tzinfo=timezone.utc)
+    start = datetime(a.year, 1, 1, tzinfo=timezone.utc)
+    end = datetime(a.year + 1, 1, 1, tzinfo=timezone.utc)
     rows = []
     hour = start
     while hour < end:
@@ -72,13 +71,13 @@ def main():
             unique[ts] = r
     rows = [unique[k] for k in sorted(unique)]
     if not rows:
-        message = f"No candles returned for {a.symbol} {a.year}-{a.month:02d}."
+        message = f"No candles returned for {a.symbol} {a.year}."
         if a.allow_empty:
             print(f"SKIP: {message}")
             return 0
         raise SystemExit(message + " Refusing to publish an empty chunk.")
     outdir = Path(a.out); outdir.mkdir(parents=True, exist_ok=True)
-    path = outdir / f"{a.symbol}_M1_{a.year}-{a.month:02d}.csv.gz"
+    path = outdir / f"{a.symbol}_M1_{a.year}.csv.gz"
     with path.open("wb") as raw:
         with gzip.GzipFile(fileobj=raw, mode="wb", mtime=0) as gz:
             text = io.TextIOWrapper(gz, encoding="utf-8", newline="")
